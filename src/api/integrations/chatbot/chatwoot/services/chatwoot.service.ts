@@ -1,7 +1,10 @@
 import { InstanceDto } from '@api/dto/instance.dto';
 import { Options, Quoted, SendAudioDto, SendMediaDto, SendTextDto } from '@api/dto/sendMessage.dto';
 import { resolveInboundMode } from '@api/integrations/channel/whatsapp/inboundInbox';
-import { deleteMessagesAndRevokeCoverage, VISIBLE_MESSAGE_WHERE } from '@api/integrations/channel/whatsapp/messageProvenance';
+import {
+  deleteMessagesAndRevokeCoverage,
+  VISIBLE_MESSAGE_WHERE,
+} from '@api/integrations/channel/whatsapp/messageProvenance';
 import { formatGroupParticipantHeader } from '@api/integrations/chatbot/chatwoot/chatwootGroupParticipant';
 import { buildChatwootEditSourceId } from '@api/integrations/chatbot/chatwoot/chatwootMessageIdentity';
 import { ChatwootDto } from '@api/integrations/chatbot/chatwoot/dto/chatwoot.dto';
@@ -1388,7 +1391,9 @@ export class ChatwootService {
 
           await waInstance?.client.sendMessage(key.remoteJid, { delete: key });
 
-          await deleteMessagesAndRevokeCoverage(this.prismaRepository, instance.instanceId, { chatwootMessageId: body.id });
+          await deleteMessagesAndRevokeCoverage(this.prismaRepository, instance.instanceId, {
+            chatwootMessageId: body.id,
+          });
         }
         return { message: 'bot' };
       }

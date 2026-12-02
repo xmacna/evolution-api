@@ -1,5 +1,8 @@
 import { InstanceDto } from '@api/dto/instance.dto';
-import { deleteMessagesAndRevokeCoverage, VISIBLE_MESSAGE_WHERE } from '@api/integrations/channel/whatsapp/messageProvenance';
+import {
+  deleteMessagesAndRevokeCoverage,
+  VISIBLE_MESSAGE_WHERE,
+} from '@api/integrations/channel/whatsapp/messageProvenance';
 import { ProviderFiles } from '@api/provider/sessions';
 import { PrismaRepository } from '@api/repository/repository.service';
 import { channelController } from '@api/server.module';
