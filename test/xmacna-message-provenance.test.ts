@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { deleteMessagesAndRevokeCoverage, MESSAGE_PROVENANCE_SELECT, persistCanonicalMessage, persistOutgoingEcho, sendWithApiProvenance, VISIBLE_MESSAGE_WHERE } from '../src/api/integrations/channel/whatsapp/messageProvenance';
+import { deleteMessagesAndRevokeCoverage, MESSAGE_PROVENANCE_SELECT, persistCanonicalMessage, persistHistoryBatch, persistOutgoingEcho, sendWithApiProvenance, VISIBLE_MESSAGE_WHERE } from '../src/api/integrations/channel/whatsapp/messageProvenance';
 import { remoteJidQueryFilters } from '../src/api/integrations/channel/whatsapp/outgoingLid';
 
 const NOW = Date.parse('2026-12-02T12:00:00Z');
@@ -191,6 +191,41 @@ test('recipient authority is immutable when a replay changes the provider key', 
   replay.key.remoteJid = '999999999@s.whatsapp.net';
   await persistCanonicalMessage(repo, replay);
   assert.equal(rows.get('instance-a/SYNTHETIC1622').outboundRemoteJid, JID);
+});
+
+test('history remains bulk for incoming rows and bounded for own rows; existing proof and reservations survive', async () => {
+  const { repo: base, rows, data } = fixture();
+  const calls = { bulk: 0, read: 0, upsert: 0 };
+  const repo = { ...base, message: {
+    ...base.message,
+    async createMany({ data: records, skipDuplicates }: any) {
+      assert.equal(skipDuplicates, true);
+      calls.bulk++;
+      for (const record of records) {
+        const key = `${record.instanceId}/${record.providerMessageId || `ordinary-${record.key.id}`}`;
+        if (!rows.has(key)) rows.set(key, { id: key, ...structuredClone(record) });
+      }
+    },
+    async findMany(query: any) {
+      calls.read++;
+      assert.ok(query.where.OR.length <= 100);
+      return [...rows.values()].filter((row) => row.status === query.where.status
+        && query.where.OR.some((identity: any) => identity.instanceId === row.instanceId && identity.providerMessageId === row.providerMessageId));
+    },
+    async upsert(args: any) { calls.upsert++; return base.message.upsert(args); },
+  } };
+  const ordinary = Array.from({ length: 500 }, (_, i) => ({ ...data(`IN-${i}`), key: { ...data(`IN-${i}`).key, fromMe: false } }));
+  await persistHistoryBatch(repo, ordinary);
+  assert.deepEqual(calls, { bulk: 1, read: 0, upsert: 0 });
+  await assert.rejects(sendWithApiProvenance(repo, 'instance-a', JID, 'API', async () => { throw new Error('uncertain'); }), /uncertain/);
+  await persistOutgoingEcho(repo, data('DEVICE'), 'notify', true, NOW);
+  calls.bulk = calls.read = calls.upsert = 0;
+  await persistHistoryBatch(repo, [data('API'), data('DEVICE'), ...Array.from({ length: 101 }, (_, i) => data(`HISTORY-${i}`))]);
+  assert.deepEqual(calls, { bulk: 2, read: 2, upsert: 1 });
+  assert.equal(rows.get('instance-a/API').outboundOrigin, 'api');
+  assert.equal(rows.get('instance-a/API').status, 'PENDING');
+  assert.equal(rows.get('instance-a/DEVICE').outboundOrigin, 'device');
+  assert.equal(rows.get('instance-a/HISTORY-0').outboundOrigin, null);
 });
 
 test('all content emitters use the authority; remaining raw emits are edit/delete protocols', () => {

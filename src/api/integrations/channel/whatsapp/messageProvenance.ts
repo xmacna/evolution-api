@@ -70,6 +70,52 @@ export async function persistCanonicalMessage(
   });
 }
 
+/** Keep the common incoming history path bulk, without losing API preimages. */
+export async function persistHistoryBatch(
+  repository: Repository & {
+    message: {
+      createMany(args: any): Promise<any>;
+      findMany(args: any): Promise<any[]>;
+    };
+  },
+  messages: MessageData[],
+) {
+  const ordinary = messages.filter((message) => !identity(message));
+  if (ordinary.length) await repository.message.createMany({ data: ordinary, skipDuplicates: true });
+  const own = messages.filter((message) => identity(message));
+  const chunkSize = 100;
+  for (let offset = 0; offset < own.length; offset += chunkSize) {
+    const chunk = own.slice(offset, offset + chunkSize);
+    // createMany skips an existing canonical identity, preserving its origin.
+    const rows = chunk.map((message) => ({
+      ...message,
+      providerMessageId: identity(message),
+      outboundOrigin: null,
+      outboundProvenanceEpoch: null,
+      outboundRemoteJid: message.key.remoteJid ?? null,
+      status: message.status || 'PENDING',
+    }));
+    await repository.message.createMany({ data: rows, skipDuplicates: true });
+    const reserved = await repository.message.findMany({
+      where: {
+        OR: chunk.map((message) => ({ instanceId: message.instanceId, providerMessageId: identity(message) })),
+        status: 'PROVENANCE_RESERVED',
+      },
+      select: { instanceId: true, providerMessageId: true },
+    });
+    const reservations = new Set(
+      reserved.map((message) => JSON.stringify([message.instanceId, message.providerMessageId])),
+    );
+    // Only outstanding API intents need an update. History never promotes unknown
+    // to device; bounded chunks avoid N sequential reads/writes for ordinary rows.
+    for (const message of chunk) {
+      if (reservations.has(JSON.stringify([message.instanceId, identity(message)]))) {
+        await persistCanonicalMessage(repository, message);
+      }
+    }
+  }
+}
+
 /** Failure to reserve prevents I/O; failure after I/O retains the API marker. */
 export async function sendWithApiProvenance<T extends { key?: { id?: string | null } }>(
   repository: Repository,

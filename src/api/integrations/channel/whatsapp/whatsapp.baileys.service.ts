@@ -170,6 +170,7 @@ import {
   deleteMessagesAndRevokeCoverage,
   MESSAGE_PROVENANCE_SELECT,
   persistCanonicalMessage,
+  persistHistoryBatch,
   persistOutgoingEcho,
   sendWithApiProvenance,
   VISIBLE_MESSAGE_WHERE,
@@ -1347,9 +1348,7 @@ export class BaileysStartupService extends ChannelStartupService {
         });
 
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
-          for (const message of messagesRaw) {
-            await persistCanonicalMessage(this.prismaRepository, message);
-          }
+          await persistHistoryBatch(this.prismaRepository, messagesRaw);
         }
 
         if (

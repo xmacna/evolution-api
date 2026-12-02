@@ -157,6 +157,7 @@ model Contact {
 
 model Message {
   // Nullable identity leaves legacy rows unclassified; do not backfill by ID prefix.
+  // Migration sets utf8mb4_bin explicitly; Prisma has no column-collation annotation.
   providerMessageId String? @db.VarChar(255)
   outboundOrigin String? @db.VarChar(20)
   outboundRemoteJid String? @db.VarChar(255)
