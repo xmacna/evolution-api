@@ -263,7 +263,12 @@ export class PrismaInboundInbox {
             });
             let messageRecordId: string | undefined;
             if (input.classification === 'real' && input.messageData) {
-              const message = await persistCanonicalMessage(tx, input.messageData, undefined, this.resolveProvenancePeer);
+              const message = await persistCanonicalMessage(
+                tx,
+                input.messageData,
+                undefined,
+                this.resolveProvenancePeer,
+              );
               messageRecordId = message.id;
               await tx.inboundReceipt.update({ where: { id: receipt.id }, data: { messageRecordId } });
             }
@@ -344,7 +349,12 @@ export class PrismaInboundInbox {
 
             let messageRecordId = current.messageRecordId ?? undefined;
             if (!messageRecordId && input.messageData) {
-              const message = await persistCanonicalMessage(tx, input.messageData, undefined, this.resolveProvenancePeer);
+              const message = await persistCanonicalMessage(
+                tx,
+                input.messageData,
+                undefined,
+                this.resolveProvenancePeer,
+              );
               messageRecordId = message.id;
             }
             await tx.inboundReceipt.update({
