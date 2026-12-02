@@ -105,6 +105,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadContentFromMessage,
   downloadMediaMessage,
+  generateMessageIDV2,
   generateWAMessageFromContent,
   getAggregateVotesInPollMessage,
   GetCatalogOptions,
@@ -165,6 +166,15 @@ import {
 } from './inboundInbox';
 import { ownKeyMediaMessage, runInboundMediaUpload, unwrapInboundMediaContent } from './inboundMediaUpload';
 import { attemptDurableInboundSink, dispatchInboundChatbot, DurableInboundSinkFailure } from './inboundSinkDispatch';
+import {
+  deleteMessagesAndRevokeCoverage,
+  MESSAGE_PROVENANCE_SELECT,
+  persistCanonicalMessage,
+  persistHistoryBatch,
+  persistOutgoingEcho,
+  sendWithApiProvenance,
+  VISIBLE_MESSAGE_WHERE,
+} from './messageProvenance';
 import { enrichOutgoingMessageKey, remoteJidQueryFilters } from './outgoingLid';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
 
@@ -264,7 +274,7 @@ export class BaileysStartupService extends ChannelStartupService {
     this.messageProcessor.mount({
       onMessageReceive: this.messageHandle['messages.upsert'].bind(this), // Bind the method to the current context
     });
-    this.inboundInbox = new PrismaInboundInbox(this.prismaRepository);
+    this.inboundInbox = new PrismaInboundInbox(this.prismaRepository, (jid) => this.provenancePeerJid(jid));
     this.lidPhoneAliases = new PrismaLidPhoneAliasStore(this.prismaRepository);
 
     this.authStateProvider = new AuthStateProvider(this.providerFiles);
@@ -1288,7 +1298,7 @@ export class BaileysStartupService extends ChannelStartupService {
             (
               await this.prismaRepository.message.findMany({
                 select: { key: true },
-                where: { instanceId: this.instanceId },
+                where: { instanceId: this.instanceId, ...VISIBLE_MESSAGE_WHERE },
               })
             ).map((message) => {
               const key = message.key as { id: string };
@@ -1338,7 +1348,7 @@ export class BaileysStartupService extends ChannelStartupService {
         });
 
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
-          await this.prismaRepository.message.createMany({ data: messagesRaw, skipDuplicates: true });
+          await persistHistoryBatch(this.prismaRepository, messagesRaw, (jid) => this.provenancePeerJid(jid));
         }
 
         if (
@@ -1582,6 +1592,21 @@ export class BaileysStartupService extends ChannelStartupService {
                 }),
               );
             }
+          }
+          // Persist the enriched identity before sinks can emit a Chatwoot webhook.
+          // API preimages win even if the provider echo precedes its HTTP receipt.
+          const ownMessage = await persistOutgoingEcho(
+            this.prismaRepository,
+            messageRaw,
+            type,
+            this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE,
+            Date.now(),
+            (jid) => this.provenancePeerJid(jid),
+          );
+          if (ownMessage) {
+            messageRaw.providerMessageId = ownMessage.providerMessageId;
+            messageRaw.outboundOrigin = ownMessage.outboundOrigin;
+            messageRaw.outboundProvenanceEpoch = ownMessage.outboundProvenanceEpoch;
           }
           let durableMessageRecordId: string | undefined;
 
@@ -1831,7 +1856,9 @@ export class BaileysStartupService extends ChannelStartupService {
             const { pollUpdates, ...messageData } = messageRaw;
             const msg = durableMessageRecordId
               ? await this.prismaRepository.message.findUniqueOrThrow({ where: { id: durableMessageRecordId } })
-              : await this.prismaRepository.message.create({ data: messageData });
+              : await persistCanonicalMessage(this.prismaRepository, messageData, undefined, (jid) =>
+                  this.provenancePeerJid(jid),
+                );
 
             const { remoteJid } = received.key;
             const timestamp = msg.messageTimestamp;
@@ -2439,7 +2466,13 @@ export class BaileysStartupService extends ChannelStartupService {
                 if (call.from.endsWith('@lid')) {
                   call.from = await this.client.signalRepository.lidMapping.getPNForLID(call.from as string);
                 }
-                const msg = await this.client.sendMessage(call.from, { text: settings.msgCall });
+                const msg = await this.sendMessage(
+                  call.from,
+                  { conversation: settings.msgCall },
+                  undefined,
+                  undefined,
+                  undefined,
+                );
 
                 this.client.ev.emit('messages.upsert', { messages: [msg], type: 'notify' });
               }
@@ -2674,7 +2707,29 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  private async provenancePeerJid(jid: string): Promise<string | undefined> {
+    if (!jid.endsWith('@lid')) return undefined;
+    const pn = await this.client.signalRepository.lidMapping.getPNForLID(jid);
+    return typeof pn === 'string' && /^\d+@s\.whatsapp\.net$/.test(pn) ? pn : undefined;
+  }
+
   private async sendMessage(
+    sender: string,
+    message: any,
+    mentions: any,
+    linkPreview: any,
+    quoted: any,
+    messageId?: string,
+    ephemeralExpiration?: number,
+    contextInfo?: any,
+  ) {
+    const id = messageId || generateMessageIDV2(this.client.user?.id || this.instance.wuid);
+    return sendWithApiProvenance(this.prismaRepository, this.instanceId, sender.toLowerCase(), id, () =>
+      this.sendMessageContent(sender, message, mentions, linkPreview, quoted, id, ephemeralExpiration, contextInfo),
+    );
+  }
+
+  private async sendMessageContent(
     sender: string,
     message: any,
     mentions: any,
@@ -2699,7 +2754,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
     if (ephemeralExpiration) option.ephemeralExpiration = ephemeralExpiration;
 
-    // NOTE: NÃO DEVEMOS GERAR O messageId AQUI, SOMENTE SE VIER INFORMADO POR PARAMETRO. A GERAÇÃO ANTERIOR IMPEDE O WZAP DE IDENTIFICAR A SOURCE.
+    // Authorship is persisted separately; getDevice(id) remains a device hint only.
     if (messageId) option.messageId = messageId;
 
     if (message['viewOnceMessage']) {
@@ -2798,6 +2853,7 @@ export class BaileysStartupService extends ChannelStartupService {
             backgroundColor: message['status'].option.backgroundColor,
             font: message['status'].option.font,
             statusJidList: firstBatch,
+            messageId,
           } as unknown as MiscMessageGenerationOptions,
         );
 
@@ -2991,6 +3047,16 @@ export class BaileysStartupService extends ChannelStartupService {
 
       const mediaContent = unwrapInboundMediaContent(messageSent?.message);
 
+      // A real socket result materializes the reserved row before the send sink.
+      await persistOutgoingEcho(
+        this.prismaRepository,
+        messageRaw,
+        'append',
+        this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE,
+        Date.now(),
+        (jid) => this.provenancePeerJid(jid),
+      );
+
       const isMedia =
         mediaContent?.imageMessage ||
         mediaContent?.videoMessage ||
@@ -3023,7 +3089,9 @@ export class BaileysStartupService extends ChannelStartupService {
       }
 
       if (this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE) {
-        const msg = await this.prismaRepository.message.create({ data: messageRaw });
+        const msg = await persistCanonicalMessage(this.prismaRepository, messageRaw, undefined, (jid) =>
+          this.provenancePeerJid(jid),
+        );
 
         if (isMedia && this.configService.get<S3>('S3').ENABLE) {
           try {
@@ -4257,7 +4325,7 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   public async getLastMessage(number: string) {
-    const where: any = { key: { remoteJid: number }, instanceId: this.instance.id };
+    const where: any = { key: { remoteJid: number }, instanceId: this.instance.id, ...VISIBLE_MESSAGE_WHERE };
 
     const messages = await this.prismaRepository.message.findMany({
       where,
@@ -4344,7 +4412,7 @@ export class BaileysStartupService extends ChannelStartupService {
         if (messageId) {
           const isLogicalDeleted = configService.get<Database>('DATABASE').DELETE_DATA.LOGICAL_MESSAGE_DELETE;
           let message = await this.prismaRepository.message.findFirst({
-            where: { key: { path: ['id'], equals: messageId } },
+            where: { instanceId: this.instanceId, key: { path: ['id'], equals: messageId } },
           });
           if (isLogicalDeleted) {
             if (!message) return response;
@@ -4367,7 +4435,7 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           } else {
             if (!message) return response;
-            await this.prismaRepository.message.deleteMany({ where: { id: message.id } });
+            await deleteMessagesAndRevokeCoverage(this.prismaRepository, this.instanceId, { id: message.id });
           }
           this.sendDataWebhook(Events.MESSAGES_DELETE, {
             id: message.id,
@@ -5599,6 +5667,7 @@ export class BaileysStartupService extends ChannelStartupService {
         instanceId: this.instanceId,
         id: query?.where?.id,
         source: query?.where?.source,
+        ...VISIBLE_MESSAGE_WHERE,
         messageType: query?.where?.messageType,
         ...timestampFilter,
         AND: [
@@ -5625,6 +5694,7 @@ export class BaileysStartupService extends ChannelStartupService {
         instanceId: this.instanceId,
         id: query?.where?.id,
         source: query?.where?.source,
+        ...VISIBLE_MESSAGE_WHERE,
         messageType: query?.where?.messageType,
         ...timestampFilter,
         AND: [
@@ -5649,6 +5719,7 @@ export class BaileysStartupService extends ChannelStartupService {
         instanceId: true,
         source: true,
         contextInfo: true,
+        ...MESSAGE_PROVENANCE_SELECT,
         MessageUpdate: { select: { status: true } },
       },
     });

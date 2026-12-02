@@ -1,6 +1,10 @@
 import { InstanceDto } from '@api/dto/instance.dto';
 import { Options, Quoted, SendAudioDto, SendMediaDto, SendTextDto } from '@api/dto/sendMessage.dto';
 import { resolveInboundMode } from '@api/integrations/channel/whatsapp/inboundInbox';
+import {
+  deleteMessagesAndRevokeCoverage,
+  VISIBLE_MESSAGE_WHERE,
+} from '@api/integrations/channel/whatsapp/messageProvenance';
 import { formatGroupParticipantHeader } from '@api/integrations/chatbot/chatwoot/chatwootGroupParticipant';
 import { buildChatwootEditSourceId } from '@api/integrations/chatbot/chatwoot/chatwootMessageIdentity';
 import { ChatwootDto } from '@api/integrations/chatbot/chatwoot/dto/chatwoot.dto';
@@ -1387,11 +1391,8 @@ export class ChatwootService {
 
           await waInstance?.client.sendMessage(key.remoteJid, { delete: key });
 
-          await this.prismaRepository.message.deleteMany({
-            where: {
-              instanceId: instance.instanceId,
-              chatwootMessageId: body.id,
-            },
+          await deleteMessagesAndRevokeCoverage(this.prismaRepository, instance.instanceId, {
+            chatwootMessageId: body.id,
           });
         }
         return { message: 'bot' };
@@ -2349,13 +2350,10 @@ export class ChatwootService {
           const message = await this.getMessageByKeyId(instance, body.key.id);
 
           if (message?.chatwootMessageId && message?.chatwootConversationId) {
-            await this.prismaRepository.message.deleteMany({
-              where: {
-                key: {
-                  path: ['id'],
-                  equals: body.key.id,
-                },
-                instanceId: instance.instanceId,
+            await deleteMessagesAndRevokeCoverage(this.prismaRepository, instance.instanceId, {
+              key: {
+                path: ['id'],
+                equals: body.key.id,
               },
             });
 
@@ -2701,6 +2699,7 @@ export class ChatwootService {
 
       const savedMessages = await this.prismaRepository.message.findMany({
         where: {
+          ...VISIBLE_MESSAGE_WHERE,
           Instance: { name: instance.instanceName },
           messageTimestamp: { gte: Number(dayjs().subtract(6, 'hours').unix()) },
           AND: ids.map((id) => ({ key: { path: ['id'], not: id } })),

@@ -48,8 +48,8 @@ test('both persistence paths enrich before writing; fetch applies the same OR to
   const fetch = source.slice(source.indexOf('public async fetchMessages'));
   for (const path of [echo, send]) {
     const enrich = path.indexOf('messageRaw.key = enrichOutgoingMessageKey(');
-    const create = path.indexOf('prismaRepository.message.create(');
-    assert.ok(enrich >= 0 && create > enrich);
+    const persist = path.indexOf('await persistOutgoingEcho(');
+    assert.ok(enrich >= 0 && persist > enrich);
   }
   assert.equal(fetch.match(/OR: remoteJidQueryFilters\(keyFilters\)/g)?.length, 2);
 });

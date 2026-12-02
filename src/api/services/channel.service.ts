@@ -1,6 +1,7 @@
 import { InstanceDto } from '@api/dto/instance.dto';
 import { ProxyDto } from '@api/dto/proxy.dto';
 import { SettingsDto } from '@api/dto/settings.dto';
+import { MESSAGE_PROVENANCE_SELECT, VISIBLE_MESSAGE_WHERE } from '@api/integrations/channel/whatsapp/messageProvenance';
 import { ChatwootDto } from '@api/integrations/chatbot/chatwoot/dto/chatwoot.dto';
 import { ChatwootService } from '@api/integrations/chatbot/chatwoot/services/chatwoot.service';
 import { DifyService } from '@api/integrations/chatbot/dify/services/dify.service';
@@ -625,6 +626,7 @@ export class ChannelStartupService {
         instanceId: this.instanceId,
         id: query?.where?.id,
         source: query?.where?.source,
+        ...VISIBLE_MESSAGE_WHERE,
         messageType: query?.where?.messageType,
         ...timestampFilter,
         AND: [
@@ -649,6 +651,7 @@ export class ChannelStartupService {
         instanceId: this.instanceId,
         id: query?.where?.id,
         source: query?.where?.source,
+        ...VISIBLE_MESSAGE_WHERE,
         messageType: query?.where?.messageType,
         ...timestampFilter,
         AND: [
@@ -673,6 +676,7 @@ export class ChannelStartupService {
         instanceId: true,
         source: true,
         contextInfo: true,
+        ...MESSAGE_PROVENANCE_SELECT,
         MessageUpdate: {
           select: {
             status: true,
@@ -784,6 +788,7 @@ export class ChannelStartupService {
         LEFT JOIN "Contact" ON "Contact"."remoteJid" = "Message"."key"->>'remoteJid' AND "Contact"."instanceId" = "Message"."instanceId"
         LEFT JOIN "Chat" ON "Chat"."remoteJid" = "Message"."key"->>'remoteJid' AND "Chat"."instanceId" = "Message"."instanceId"
         WHERE "Message"."instanceId" = ${this.instanceId}
+          AND ("Message"."status" IS NULL OR "Message"."status" <> 'PROVENANCE_RESERVED')
         ${remoteJid ? Prisma.sql`AND "Message"."key"->>'remoteJid' = ${remoteJid}` : Prisma.sql``}
         ${timestampFilter}
         ORDER BY "Message"."key"->>'remoteJid', "Message"."messageTimestamp" DESC
