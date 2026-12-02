@@ -274,7 +274,7 @@ export class BaileysStartupService extends ChannelStartupService {
     this.messageProcessor.mount({
       onMessageReceive: this.messageHandle['messages.upsert'].bind(this), // Bind the method to the current context
     });
-    this.inboundInbox = new PrismaInboundInbox(this.prismaRepository);
+    this.inboundInbox = new PrismaInboundInbox(this.prismaRepository, (jid) => this.provenancePeerJid(jid));
     this.lidPhoneAliases = new PrismaLidPhoneAliasStore(this.prismaRepository);
 
     this.authStateProvider = new AuthStateProvider(this.providerFiles);
@@ -1348,7 +1348,7 @@ export class BaileysStartupService extends ChannelStartupService {
         });
 
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
-          await persistHistoryBatch(this.prismaRepository, messagesRaw);
+          await persistHistoryBatch(this.prismaRepository, messagesRaw, (jid) => this.provenancePeerJid(jid));
         }
 
         if (
@@ -1600,6 +1600,8 @@ export class BaileysStartupService extends ChannelStartupService {
             messageRaw,
             type,
             this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE,
+            Date.now(),
+            (jid) => this.provenancePeerJid(jid),
           );
           if (ownMessage) {
             messageRaw.providerMessageId = ownMessage.providerMessageId;
@@ -1854,7 +1856,9 @@ export class BaileysStartupService extends ChannelStartupService {
             const { pollUpdates, ...messageData } = messageRaw;
             const msg = durableMessageRecordId
               ? await this.prismaRepository.message.findUniqueOrThrow({ where: { id: durableMessageRecordId } })
-              : await persistCanonicalMessage(this.prismaRepository, messageData);
+              : await persistCanonicalMessage(this.prismaRepository, messageData, undefined, (jid) =>
+                  this.provenancePeerJid(jid),
+                );
 
             const { remoteJid } = received.key;
             const timestamp = msg.messageTimestamp;
@@ -2703,6 +2707,12 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  private async provenancePeerJid(jid: string): Promise<string | undefined> {
+    if (!jid.endsWith('@lid')) return undefined;
+    const pn = await this.client.signalRepository.lidMapping.getPNForLID(jid);
+    return typeof pn === 'string' && /^\d+@s\.whatsapp\.net$/.test(pn) ? pn : undefined;
+  }
+
   private async sendMessage(
     sender: string,
     message: any,
@@ -3043,6 +3053,8 @@ export class BaileysStartupService extends ChannelStartupService {
         messageRaw,
         'append',
         this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE,
+        Date.now(),
+        (jid) => this.provenancePeerJid(jid),
       );
 
       const isMedia =
@@ -3077,7 +3089,9 @@ export class BaileysStartupService extends ChannelStartupService {
       }
 
       if (this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE) {
-        const msg = await persistCanonicalMessage(this.prismaRepository, messageRaw);
+        const msg = await persistCanonicalMessage(this.prismaRepository, messageRaw, undefined, (jid) =>
+          this.provenancePeerJid(jid),
+        );
 
         if (isMedia && this.configService.get<S3>('S3').ENABLE) {
           try {

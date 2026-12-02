@@ -13,9 +13,87 @@ import {
   PrismaInboundInbox,
   transitionInboundMode,
 } from '../src/api/integrations/channel/whatsapp/inboundInbox';
+import {
+  MessageRecipientConflictError,
+  persistCanonicalMessage,
+  persistHistoryBatch,
+  sendWithApiProvenance,
+  VISIBLE_MESSAGE_WHERE,
+} from '../src/api/integrations/channel/whatsapp/messageProvenance';
 import { backfill, exportTombstones, importTombstones } from '../src/cli/inboundInboxMaintenance';
 
 const enabled = process.env.XMACNA_INBOX_INTEGRATION === '1';
+
+test('real PostgreSQL atomically binds API receipt materialization to its immutable recipient', { skip: !enabled }, async () => {
+  const repository = new PrismaClient();
+  const suffix = randomUUID();
+  const instanceId = `provenance-${suffix}`;
+  const peerA = '123000000@s.whatsapp.net';
+  const peerB = '999000000@s.whatsapp.net';
+  const lidA = '987000000@lid';
+  const data = (id: string, remoteJid: string, remoteJidAlt?: string) => ({
+    instanceId, key: { id, fromMe: true, remoteJid, ...(remoteJidAlt ? { remoteJidAlt } : {}) },
+    messageType: 'conversation', message: { conversation: 'synthetic-only' },
+    source: 'unknown', messageTimestamp: Math.floor(Date.now() / 1000),
+  });
+  const key = (providerMessageId: string) => ({ instanceId_providerMessageId: { instanceId, providerMessageId } });
+  const reserve = async (id: string) => {
+    await assert.rejects(sendWithApiProvenance(repository, instanceId, peerA, id, async () => { throw new Error('synthetic uncertain send'); }), /synthetic uncertain/);
+  };
+  const assertPrivate = async (id: string) => {
+    const saved = await repository.message.findUniqueOrThrow({ where: key(id) });
+    assert.equal(saved.outboundOrigin, 'api');
+    assert.equal(saved.status, 'PROVENANCE_RESERVED');
+    assert.deepEqual(saved.key, {});
+    assert.equal(await repository.message.count({ where: { instanceId, providerMessageId: id, ...VISIBLE_MESSAGE_WHERE } }), 0);
+    return saved;
+  };
+  try {
+    await repository.$connect();
+    await repository.instance.create({ data: { id: instanceId, name: instanceId } });
+    await reserve('PEER-CASE');
+    await assert.rejects(persistCanonicalMessage(repository, data('PEER-CASE', peerB, peerA)), MessageRecipientConflictError);
+    await assertPrivate('PEER-CASE');
+    const accepted = await persistCanonicalMessage(repository, data('PEER-CASE', peerA));
+    assert.equal(accepted.outboundOrigin, 'api');
+    assert.equal(accepted.status, 'PENDING');
+    assert.equal((accepted.key as any).remoteJid, peerA);
+
+    await reserve('ALIAS-CASE');
+    await assert.rejects(persistCanonicalMessage(repository, data('ALIAS-CASE', lidA, peerA)), MessageRecipientConflictError);
+    await assertPrivate('ALIAS-CASE');
+    const alias = await persistCanonicalMessage(repository, data('ALIAS-CASE', lidA, peerA), undefined, async (jid) => jid === lidA ? peerA : undefined);
+    assert.equal(alias.outboundRemoteJid, peerA);
+    assert.equal(alias.outboundOrigin, 'api');
+    assert.equal((alias.key as any).remoteJid, lidA);
+    assert.equal(alias.status, 'PENDING');
+
+    await reserve('HISTORY-CASE');
+    await assert.rejects(persistHistoryBatch(repository, [data('HISTORY-CASE', peerB, peerA)]), MessageRecipientConflictError);
+    await assertPrivate('HISTORY-CASE');
+    await persistHistoryBatch(repository, [data('HISTORY-CASE', peerA)]);
+    assert.equal((await repository.message.findUniqueOrThrow({ where: key('HISTORY-CASE') })).status, 'PENDING');
+
+    await reserve('RACE-CASE');
+    // Simulate a competing privileged identity change after the initial read.
+    // The materializing UPDATE must still check the current DB anchor atomically.
+    const racedRepository = { message: {
+      create: repository.message.create.bind(repository.message),
+      async upsert(args: any) {
+        const snapshot = await repository.message.upsert(args);
+        await repository.message.update({ where: { id: snapshot.id }, data: { outboundRemoteJid: peerB } });
+        return snapshot;
+      },
+      updateMany: repository.message.updateMany.bind(repository.message),
+      findUniqueOrThrow: repository.message.findUniqueOrThrow.bind(repository.message),
+    } };
+    await assert.rejects(persistCanonicalMessage(racedRepository, data('RACE-CASE', peerA)), MessageRecipientConflictError);
+    await assertPrivate('RACE-CASE');
+  } finally {
+    await repository.instance.deleteMany({ where: { id: instanceId } });
+    await repository.$disconnect();
+  }
+});
 
 test('raw instance names that used to normalize alike remain tenant-isolated', { skip: !enabled }, async () => {
   const repository = new PrismaClient();

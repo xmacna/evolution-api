@@ -33,9 +33,23 @@ export const VISIBLE_MESSAGE_WHERE = {
 
 type MessageData = Record<string, any>;
 type Repository = {
-  message: { create(args: any): Promise<any>; upsert(args: any): Promise<any> };
+  message: {
+    create(args: any): Promise<any>;
+    upsert(args: any): Promise<any>;
+    updateMany(args: any): Promise<{ count: number }>;
+    findUniqueOrThrow(args: any): Promise<any>;
+  };
   instance?: { findUnique(args: any): Promise<any> };
 };
+
+export type ProvenancePeerResolver = (jid: string) => Promise<string | null | undefined>;
+
+export class MessageRecipientConflictError extends Error {
+  constructor() {
+    super('message_provenance_recipient_conflict');
+    this.name = 'MessageRecipientConflictError';
+  }
+}
 
 function identity(data: MessageData) {
   const providerMessageId = data.key?.fromMe === true && typeof data.key?.id === 'string' ? data.key.id : null;
@@ -48,6 +62,7 @@ export async function persistCanonicalMessage(
   repository: Repository,
   data: MessageData,
   proof?: { origin: 'device'; epoch: Date },
+  resolvePeer?: ProvenancePeerResolver,
 ) {
   const providerMessageId = identity(data);
   const payload = { ...data };
@@ -56,9 +71,13 @@ export async function persistCanonicalMessage(
   delete payload.providerMessageId;
   delete payload.outboundRemoteJid;
   if (!providerMessageId) return repository.message.create({ data: payload });
+  const primary = payload.key?.remoteJid;
+  if (typeof primary !== 'string' || !primary) throw new MessageRecipientConflictError();
   if (!payload.status) payload.status = 'PENDING';
-  return repository.message.upsert({
-    where: { instanceId_providerMessageId: { instanceId: data.instanceId, providerMessageId } },
+  const messageIdentity = { instanceId: data.instanceId, providerMessageId };
+  const where = { instanceId_providerMessageId: messageIdentity };
+  const canonical = await repository.message.upsert({
+    where,
     create: {
       ...payload,
       providerMessageId,
@@ -66,8 +85,28 @@ export async function persistCanonicalMessage(
       outboundOrigin: proof?.origin ?? null,
       outboundProvenanceEpoch: proof?.epoch ?? null,
     },
-    update: payload,
+    // A conflicting peer must never publish an existing intent as a receipt.
+    update: {},
   });
+  const peers = [primary];
+  const anchor = canonical.outboundRemoteJid;
+  if (resolvePeer && typeof anchor === 'string' && anchor !== primary) {
+    try {
+      // Only a trusted backend mapping may establish PN/LID equivalence. A
+      // mutable key.remoteJidAlt is never proof of recipient identity.
+      if ((await resolvePeer(primary)) === anchor || (await resolvePeer(anchor)) === primary) peers.push(anchor);
+    } catch {
+      // No mapping proof: the SQL guard below must reject the materialization.
+    }
+  }
+  const updated = await repository.message.updateMany({
+    where: { ...messageIdentity, outboundRemoteJid: { in: peers } },
+    data: payload,
+  });
+  if (updated.count !== 1) throw new MessageRecipientConflictError();
+  const result = await repository.message.findUniqueOrThrow({ where });
+  if (!peers.includes(result.outboundRemoteJid)) throw new MessageRecipientConflictError();
+  return result;
 }
 
 /** Keep the common incoming history path bulk, without losing API preimages. */
@@ -79,6 +118,7 @@ export async function persistHistoryBatch(
     };
   },
   messages: MessageData[],
+  resolvePeer?: ProvenancePeerResolver,
 ) {
   const ordinary = messages.filter((message) => !identity(message));
   if (ordinary.length) await repository.message.createMany({ data: ordinary, skipDuplicates: true });
@@ -110,7 +150,7 @@ export async function persistHistoryBatch(
     // to device; bounded chunks avoid N sequential reads/writes for ordinary rows.
     for (const message of chunk) {
       if (reservations.has(JSON.stringify([message.instanceId, identity(message)]))) {
-        await persistCanonicalMessage(repository, message);
+        await persistCanonicalMessage(repository, message, undefined, resolvePeer);
       }
     }
   }
@@ -157,6 +197,7 @@ export async function persistOutgoingEcho(
   upsertType: string,
   savePayload: boolean,
   nowMs = Date.now(),
+  resolvePeer?: ProvenancePeerResolver,
 ) {
   if (!identity(data)) return null;
   const instance = await repository.instance!.findUnique({
@@ -185,7 +226,7 @@ export async function persistOutgoingEcho(
         status: data.status,
         message: {},
       };
-  return persistCanonicalMessage(repository, payload, device ? { origin: 'device', epoch } : undefined);
+  return persistCanonicalMessage(repository, payload, device ? { origin: 'device', epoch } : undefined, resolvePeer);
 }
 
 /** Losing authority rows revokes negative-evidence coverage atomically. */

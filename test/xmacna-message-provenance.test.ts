@@ -31,6 +31,22 @@ function fixture() {
         rows.set(k, row);
         return structuredClone(row);
       },
+      async updateMany({ where, data }: any) {
+        let count = 0;
+        for (const [k, row] of rows) {
+          if (row.instanceId !== where.instanceId || row.providerMessageId !== where.providerMessageId) continue;
+          if (!where.outboundRemoteJid.in.includes(row.outboundRemoteJid)) continue;
+          rows.set(k, { ...row, ...structuredClone(data) });
+          count++;
+        }
+        return { count };
+      },
+      async findUniqueOrThrow({ where }: any) {
+        const key = where.instanceId_providerMessageId;
+        const row = rows.get(`${key.instanceId}/${key.providerMessageId}`);
+        if (!row) throw new Error('row missing');
+        return structuredClone(row);
+      },
     },
     instance: { async findUnique() { return { outboundProvenanceSince: epoch }; } },
   };
@@ -106,6 +122,26 @@ test('reservation failures prevent socket I/O; uncertain sends retain marker and
   assert.equal(rows.get('instance-a/ID').outboundOrigin, 'api');
   await assert.rejects(sendWithApiProvenance(repo, 'instance-a', JID, 'ID', async () => { sent++; return { key: { id: 'ID' } }; }), /unique/);
   assert.equal(sent, 1);
+});
+
+test('a conflicting peer cannot materialize an API reservation, even with a forged mutable alias', async () => {
+  for (const withAlias of [false, true]) {
+    const { repo, rows, data } = fixture();
+    await assert.rejects(sendWithApiProvenance(repo, 'instance-a', JID, 'SYNTHETIC1622', async () => { throw new Error('uncertain'); }), /uncertain/);
+    const conflict: any = data();
+    conflict.key.remoteJid = '999999999@s.whatsapp.net';
+    if (withAlias) conflict.key.remoteJidAlt = JID;
+    let rejected = false;
+    try { await persistCanonicalMessage(repo, conflict); }
+    catch (error: any) {
+      assert.equal(error.name, 'MessageRecipientConflictError');
+      assert.equal(error.message, 'message_provenance_recipient_conflict');
+      rejected = true;
+    }
+    assert.equal(rows.get('instance-a/SYNTHETIC1622').status, 'PROVENANCE_RESERVED');
+    assert.deepEqual(rows.get('instance-a/SYNTHETIC1622').key, {});
+    assert.equal(rejected, true);
+  }
 });
 
 test('provider ID mismatch is rejected and tenant identities remain separate', async () => {
@@ -189,13 +225,32 @@ test('recipient authority is immutable when a replay changes the provider key', 
   await persistOutgoingEcho(repo, data(), 'notify', true, NOW);
   const replay = data();
   replay.key.remoteJid = '999999999@s.whatsapp.net';
-  await persistCanonicalMessage(repo, replay);
+  await assert.rejects(persistCanonicalMessage(repo, replay), { name: 'MessageRecipientConflictError' });
   assert.equal(rows.get('instance-a/SYNTHETIC1622').outboundRemoteJid, JID);
+  assert.equal(rows.get('instance-a/SYNTHETIC1622').key.remoteJid, JID);
+});
+
+test('only a trusted mapping can authorize PN/LID materialization in either direction', async () => {
+  const lid = '987654321@lid';
+  for (const [anchor, primary] of [[JID, lid], [lid, JID]]) {
+    const { repo, rows, data } = fixture();
+    await assert.rejects(sendWithApiProvenance(repo, 'instance-a', anchor, 'SYNTHETIC1622', async () => { throw new Error('uncertain'); }), /uncertain/);
+    const actual: any = data();
+    actual.key.remoteJid = primary;
+    actual.key.remoteJidAlt = anchor;
+    await assert.rejects(persistCanonicalMessage(repo, actual), { name: 'MessageRecipientConflictError' });
+    assert.equal(rows.get('instance-a/SYNTHETIC1622').status, 'PROVENANCE_RESERVED');
+    const accepted = await persistCanonicalMessage(repo, actual, undefined, async (jid) => jid === lid ? JID : undefined);
+    assert.equal(accepted.outboundOrigin, 'api');
+    assert.equal(accepted.outboundRemoteJid, anchor);
+    assert.equal(accepted.key.remoteJid, primary);
+    assert.equal(accepted.status, 'PENDING');
+  }
 });
 
 test('history remains bulk for incoming rows and bounded for own rows; existing proof and reservations survive', async () => {
   const { repo: base, rows, data } = fixture();
-  const calls = { bulk: 0, read: 0, upsert: 0 };
+  const calls = { bulk: 0, read: 0, upsert: 0, guard: 0, readOne: 0 };
   const repo = { ...base, message: {
     ...base.message,
     async createMany({ data: records, skipDuplicates }: any) {
@@ -213,15 +268,17 @@ test('history remains bulk for incoming rows and bounded for own rows; existing 
         && query.where.OR.some((identity: any) => identity.instanceId === row.instanceId && identity.providerMessageId === row.providerMessageId));
     },
     async upsert(args: any) { calls.upsert++; return base.message.upsert(args); },
+    async updateMany(args: any) { calls.guard++; return base.message.updateMany(args); },
+    async findUniqueOrThrow(args: any) { calls.readOne++; return base.message.findUniqueOrThrow(args); },
   } };
   const ordinary = Array.from({ length: 500 }, (_, i) => ({ ...data(`IN-${i}`), key: { ...data(`IN-${i}`).key, fromMe: false } }));
   await persistHistoryBatch(repo, ordinary);
-  assert.deepEqual(calls, { bulk: 1, read: 0, upsert: 0 });
+  assert.deepEqual(calls, { bulk: 1, read: 0, upsert: 0, guard: 0, readOne: 0 });
   await assert.rejects(sendWithApiProvenance(repo, 'instance-a', JID, 'API', async () => { throw new Error('uncertain'); }), /uncertain/);
   await persistOutgoingEcho(repo, data('DEVICE'), 'notify', true, NOW);
-  calls.bulk = calls.read = calls.upsert = 0;
+  calls.bulk = calls.read = calls.upsert = calls.guard = calls.readOne = 0;
   await persistHistoryBatch(repo, [data('API'), data('DEVICE'), ...Array.from({ length: 101 }, (_, i) => data(`HISTORY-${i}`))]);
-  assert.deepEqual(calls, { bulk: 2, read: 2, upsert: 1 });
+  assert.deepEqual(calls, { bulk: 2, read: 2, upsert: 1, guard: 1, readOne: 1 });
   assert.equal(rows.get('instance-a/API').outboundOrigin, 'api');
   assert.equal(rows.get('instance-a/API').status, 'PENDING');
   assert.equal(rows.get('instance-a/DEVICE').outboundOrigin, 'device');
@@ -241,7 +298,7 @@ test('all content emitters use the authority; remaining raw emits are edit/delet
   assert.match(service, /sendWithApiProvenance\(this\.prismaRepository/);
   assert.ok(service.indexOf('await persistOutgoingEcho(') < service.indexOf('const claim = await this.inboundInbox.claim('));
   const inbox = readFileSync('src/api/integrations/channel/whatsapp/inboundInbox.ts', 'utf8');
-  assert.equal((inbox.match(/persistCanonicalMessage\(tx, input\.messageData\)/g) || []).length, 2);
+  assert.equal((inbox.match(/persistCanonicalMessage\(\s*tx,\s*input\.messageData,\s*undefined,\s*this\.resolveProvenancePeer,?\s*\)/g) || []).length, 2);
   assert.doesNotMatch(inbox, /tx\.message\.create\(/);
   assert.doesNotMatch(service, /prismaRepository\.message\.create(?:Many)?\(/);
   for (const path of [
