@@ -4,6 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { deleteMessagesAndRevokeCoverage, MESSAGE_PROVENANCE_SELECT, persistCanonicalMessage, persistOutgoingEcho, sendWithApiProvenance, VISIBLE_MESSAGE_WHERE } from '../src/api/integrations/channel/whatsapp/messageProvenance';
+import { remoteJidQueryFilters } from '../src/api/integrations/channel/whatsapp/outgoingLid';
 
 const NOW = Date.parse('2026-12-02T12:00:00Z');
 const EPOCH = new Date(NOW - 60_000);
@@ -143,7 +144,7 @@ test('the real Baileys fetchMessages override publishes exact Message/Instance p
   const compiled = ts.transpileModule(`class Harness { ${method} }; module.exports = Harness;`, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const context = { module: { exports: null as any }, MESSAGE_PROVENANCE_SELECT, VISIBLE_MESSAGE_WHERE };
+  const context = { module: { exports: null as any }, MESSAGE_PROVENANCE_SELECT, VISIBLE_MESSAGE_WHERE, remoteJidQueryFilters };
   runInNewContext(compiled, context);
   const handler = new context.module.exports();
   let selected: any;
@@ -201,7 +202,7 @@ test('all content emitters use the authority; remaining raw emits are edit/delet
   assert.equal(rawEmits.length, 2);
   assert.ok(rawEmits.some((v) => v.includes('{ delete: del }')));
   assert.ok(rawEmits.some((v) => v.includes('edit: data.key')));
-  assert.match(service, /this\.sendMessage\(call\.from, \{ conversation: settings\.msgCall \}/);
+  assert.match(service, /this\.sendMessage\(\s*call\.from,\s*\{ conversation: settings\.msgCall \}/);
   assert.match(service, /sendWithApiProvenance\(this\.prismaRepository/);
   assert.ok(service.indexOf('await persistOutgoingEcho(') < service.indexOf('const claim = await this.inboundInbox.claim('));
   const inbox = readFileSync('src/api/integrations/channel/whatsapp/inboundInbox.ts', 'utf8');
