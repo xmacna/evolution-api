@@ -3,6 +3,7 @@ import {
   normalizeContactScope,
   normalizeInstanceScope,
 } from '@api/integrations/channel/whatsapp/inboundInbox';
+import { VISIBLE_MESSAGE_WHERE } from '@api/integrations/channel/whatsapp/messageProvenance';
 import { PrismaClient } from '@prisma/client';
 import { closeSync, openSync, readFileSync, writeFileSync } from 'fs';
 
@@ -144,7 +145,7 @@ export async function backfill(prisma: PrismaClient, options: Options): Promise<
 
   for (;;) {
     const messages = await prisma.message.findMany({
-      where: { instanceId: instance.id },
+      where: { instanceId: instance.id, ...VISIBLE_MESSAGE_WHERE },
       orderBy: { id: 'asc' },
       take: options.batchSize,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),

@@ -1,4 +1,5 @@
 import { InstanceDto } from '@api/dto/instance.dto';
+import { deleteMessagesAndRevokeCoverage, VISIBLE_MESSAGE_WHERE } from '@api/integrations/channel/whatsapp/messageProvenance';
 import { ProviderFiles } from '@api/provider/sessions';
 import { PrismaRepository } from '@api/repository/repository.service';
 import { channelController } from '@api/server.module';
@@ -118,7 +119,7 @@ export class WAMonitoringService {
         Setting: true,
         _count: {
           select: {
-            Message: true,
+            Message: { where: VISIBLE_MESSAGE_WHERE },
             Contact: true,
             Chat: true,
           },
@@ -207,7 +208,7 @@ export class WAMonitoringService {
     await this.prismaRepository.chat.deleteMany({ where: { instanceId: instance.id } });
     await this.prismaRepository.contact.deleteMany({ where: { instanceId: instance.id } });
     await this.prismaRepository.messageUpdate.deleteMany({ where: { instanceId: instance.id } });
-    await this.prismaRepository.message.deleteMany({ where: { instanceId: instance.id } });
+    await deleteMessagesAndRevokeCoverage(this.prismaRepository, instance.id, {});
 
     await this.prismaRepository.webhook.deleteMany({ where: { instanceId: instance.id } });
     await this.prismaRepository.chatwoot.deleteMany({ where: { instanceId: instance.id } });

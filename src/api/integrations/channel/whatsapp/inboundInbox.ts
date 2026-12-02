@@ -4,6 +4,8 @@ import { Prisma } from '@prisma/client';
 import { WAMessage } from 'baileys';
 import { createHash } from 'crypto';
 
+import { persistCanonicalMessage } from './messageProvenance';
+
 export type InboundClassification = 'real' | 'stub' | 'control' | 'protocol';
 export type InboundClaimKind = 'claimed' | 'duplicate' | 'promoted' | 'collision' | 'bypassed';
 
@@ -258,7 +260,7 @@ export class PrismaInboundInbox {
             });
             let messageRecordId: string | undefined;
             if (input.classification === 'real' && input.messageData) {
-              const message = await tx.message.create({ data: input.messageData as any });
+              const message = await persistCanonicalMessage(tx, input.messageData);
               messageRecordId = message.id;
               await tx.inboundReceipt.update({ where: { id: receipt.id }, data: { messageRecordId } });
             }
@@ -339,7 +341,7 @@ export class PrismaInboundInbox {
 
             let messageRecordId = current.messageRecordId ?? undefined;
             if (!messageRecordId && input.messageData) {
-              const message = await tx.message.create({ data: input.messageData as any });
+              const message = await persistCanonicalMessage(tx, input.messageData);
               messageRecordId = message.id;
             }
             await tx.inboundReceipt.update({
