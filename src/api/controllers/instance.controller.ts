@@ -452,6 +452,15 @@ export class InstanceController {
 
         instance.client?.ws?.close();
         instance.client?.end(new Error('restart'));
+
+        if (instance.integration === Integration.WHATSAPP_BAILEYS) {
+          // A closed socket may not emit close; use the service's coalesced recovery directly.
+          await instance.reloadConnection();
+          if (instance.connectionStatus?.state === 'open') return await this.connectionState({ instanceName });
+          if (instance.connectionStatus?.state !== 'connecting') await delay(2000);
+          return instance.qrCode;
+        }
+
         return await this.connectToWhatsapp({ instanceName });
       }
 
