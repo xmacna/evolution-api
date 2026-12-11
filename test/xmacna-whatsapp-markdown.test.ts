@@ -34,3 +34,24 @@ test('texto vazio ou nulo passa direto', () => {
   assert.equal(whatsappParaMarkdown(''), '');
   assert.equal(whatsappParaMarkdown(undefined), undefined);
 });
+
+// Revisão independente (#25): formatação que envolve o link continua convertida como antes.
+test('formatação colada ou em volta da URL', () => {
+  assert.equal(whatsappParaMarkdown('*https://a.com*'), '**https://a.com**');
+  assert.equal(whatsappParaMarkdown('_veja https://a.com/x_y_'), '*veja https://a.com/x_y*');
+  assert.equal(whatsappParaMarkdown('*veja https://a.com/a_b_c agora*'), '**veja https://a.com/a_b_c agora**');
+  assert.equal(whatsappParaMarkdown('~riscado https://a.com/t~'), '~~riscado https://a.com/t~~');
+});
+
+test('parêntese que faz parte da URL fica nela', () => {
+  assert.equal(whatsappParaMarkdown('ver https://pt.wikipedia.org/wiki/Foo_(bar) ok'), 'ver https://pt.wikipedia.org/wiki/Foo_(bar) ok');
+  assert.equal(whatsappParaMarkdown('(https://a.com/x_y_z)'), '(https://a.com/x_y_z)');
+});
+
+test('sequência longa depois da URL roda em tempo linear', () => {
+  const t = 'https://a.com/x' + '.'.repeat(60000);
+  const ini = Date.now();
+  whatsappParaMarkdown(t);
+  whatsappParaMarkdown('https://a.com/x' + ')'.repeat(60000));
+  assert.ok(Date.now() - ini < 500, `levou ${Date.now() - ini} ms`);
+});

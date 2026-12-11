@@ -6,6 +6,7 @@ import { buildChatwootEditSourceId } from '@api/integrations/chatbot/chatwoot/ch
 import { ChatwootDto } from '@api/integrations/chatbot/chatwoot/dto/chatwoot.dto';
 import { postgresClient } from '@api/integrations/chatbot/chatwoot/libs/postgres.client';
 import { chatwootImport } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-import-helper';
+import { whatsappParaMarkdown } from '@api/integrations/chatbot/chatwoot/utils/whatsapp-markdown';
 import { PrismaRepository } from '@api/repository/repository.service';
 import { CacheService } from '@api/services/cache.service';
 import { WAMonitoringService } from '@api/services/monitor.service';
@@ -34,7 +35,6 @@ import Long from 'long';
 import mimeTypes from 'mime-types';
 import path from 'path';
 import { Readable } from 'stream';
-import { whatsappParaMarkdown } from '../utils/whatsapp-markdown';
 
 interface ChatwootMessage {
   messageId?: number;
