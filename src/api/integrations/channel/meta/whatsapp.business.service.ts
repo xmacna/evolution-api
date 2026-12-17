@@ -385,10 +385,9 @@ export class BusinessStartupService extends ChannelStartupService {
   protected async messageHandle(received: any, database: Database, settings: any) {
     try {
       let messageRaw: any;
-      let pushName: any;
 
       // Meta status callbacks may carry contacts without profile/name: never throw before statuses; never invent a name.
-      pushName = received.contacts?.[0]?.profile?.name;
+      const pushName: any = received.contacts?.[0]?.profile?.name;
 
       if (received.messages) {
         const message = received.messages[0]; // Añadir esta línea para definir message
