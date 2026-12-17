@@ -15,8 +15,8 @@ import { execFileSync } from 'node:child_process'; import { pathToFileURL, fileU
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REL = 'src/api/integrations/channel/meta/whatsapp.business.service.ts';
-// Baseline = revision labelled on the running primary image (org.opencontainers revision 5955acd0, v2.3.7).
-const BASELINE_REF = '5955acd0eb15d9c25659f6716fe6c40dde07aa2b';
+// Baseline = revision labelled on the running primary image (org.opencontainers revision c15ec88d, v2.3.7, live since 2026-12-12).
+const BASELINE_REF = 'c15ec88d2194c758ce692d2bfd2a485568967427';
 const STUBS = pathToFileURL(path.join(REPO, 'test', 'helpers', 'meta-profile-stubs.mjs')).href;
 const MARK = 'export class BusinessStartupService';
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -85,7 +85,7 @@ async function runVariant(name, text) {
 
 const patchedRef = process.env.META_PROFILE_PATCHED_REF || null;
 const patchedText = patchedRef ? gitShow(patchedRef) : fs.readFileSync(path.join(REPO, REL), 'utf8');
-const baseline = await runVariant('baseline-5955acd', gitShow(BASELINE_REF));
+const baseline = await runVariant('baseline-c15ec88', gitShow(BASELINE_REF));
 const patched = await runVariant(patchedRef ? 'patched-ref-' + patchedRef.slice(0, 12) : 'patched-worktree', patchedText);
 const baselinePatternOk = baseline.results.every((r) => r.pass === r.expected_on_baseline)
   && baseline.results.filter((r) => !r.pass).every((r) => /TypeError: Cannot read properties of undefined \(reading '(name|profile)'\)/.test(r.error || ''));
