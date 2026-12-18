@@ -121,7 +121,7 @@ test('security overrides resolve to the audited runtime versions', () => {
   const baileysLinkPreviewPackage = require.resolve('link-preview-js/package.json', { paths: [baileysRoot] });
   assert.equal(require(baileysLinkPreviewPackage).version, '5.0.0');
 
-  assert.equal(installedPackage('multer').version, '2.4.0');
+  assert.equal(installedPackage('multer').version, '2.5.0');
   assert.equal(installedPackage('sharp').version, '0.35.5');
   assert.equal(installedPackage('compression').version, '1.8.2');
   const baileysRuntime = installedPackage('baileys');
@@ -130,8 +130,8 @@ test('security overrides resolve to the audited runtime versions', () => {
   const express = installedPackage('express');
   const bodyParser = installedPackage('body-parser', express.dir);
   assert.equal(installedPackage('proxy-addr', express.dir).version, '2.0.8');
-  assert.equal(installedPackage('qs', express.dir).version, '6.16.0');
-  assert.equal(installedPackage('qs', bodyParser.dir).version, '6.16.0');
+  assert.equal(installedPackage('qs', express.dir).version, '6.17.1');
+  assert.equal(installedPackage('qs', bodyParser.dir).version, '6.17.1');
 
   // xmacna/elysium#518 (2026-09-14): minio (and its unpatchable stream-json) is gone; the S3
   // wrapper speaks @aws-sdk/client-s3. Pin the swap so a merge never brings minio back.
@@ -141,6 +141,11 @@ test('security overrides resolve to the audited runtime versions', () => {
 
   const prismaConfig = installedPackage('@prisma/config', installedPackage('prisma').dir);
   assert.equal(installedPackage('deepmerge-ts', prismaConfig.dir).version, '8.0.0');
+  assert.equal(installedPackage('effect', prismaConfig.dir).version, '3.22.6');
+
+  const socketIoClient = installedPackage('socket.io-client');
+  const engineIoClient = installedPackage('engine.io-client', socketIoClient.dir);
+  assert.equal(installedPackage('ws', engineIoClient.dir).version, '8.23.0');
 });
 
 // Several audited packages do not export ./package.json, so resolve the installed copy the way
